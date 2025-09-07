@@ -1,0 +1,201 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: digital-ecommerce
+  namespace: m-aamirmalick-dev
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: digital-ecommerce-config
+  namespace: m-aamirmalick-dev
+data:
+  NODE_ENV: "production"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: digital-ecommerce-secret
+  namespace: m-aamirmalick-dev
+type: Opaque
+data:
+  api-key: YXBpS2V5MTIz   # base64 encoded "apiKey123"
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: digital-ecommerce-build
+  namespace: m-aamirmalick-dev
+spec:
+  source:
+    type: Git
+    git:
+      uri: "https://github.com/Aamirmalick/digital-ecommerce.git"
+      ref: main
+    contextDir: /
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: "digital-ecommerce:latest"
+  triggers:
+    - type: ConfigChange
+    - type: ImageChange
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: digital-ecommerce
+  namespace: m-aamirmalick-dev
+  labels:
+    app: digital-ecommerce
+spec:
+  replicas: 2   # always start with 2 pods
+  selector:
+    matchLabels:
+      app: digital-ecommerce
+  template:
+    metadata:
+      labels:
+        app: digital-ecommerce
+    spec:
+      containers:
+        - name: digital-ecommerce
+          image: image-registry.openshift-image-registry.svc:5000/m-aamirmalick-dev/digital-ecommerce:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: digital-ecommerce-config
+            - secretRef:
+                name: digital-ecommerce-secret
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh","-c","sleep 5"]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: cache-volume
+              mountPath: /var/cache/nginx
+      volumes:
+        - name: cache-volume
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: digital-ecommerce-service
+  namespace: m-aamirmalick-dev
+spec:
+  selector:
+    app: digital-ecommerce
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: digital-ecommerce-route
+  namespace: m-aamirmalick-dev
+  annotations:
+    haproxy.router.openshift.io/timeout: 5m
+spec:
+  to:
+    kind: Service
+    name: digital-ecommerce-service
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: digital-ecommerce-hpa
+  namespace: m-aamirmalick-dev
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: digital-ecommerce
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 50
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: digital-ecommerce-pdb
+  namespace: m-aamirmalick-dev
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: digital-ecommerce
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-same-namespace
+  namespace: m-aamirmalick-dev
+spec:
+  podSelector: {}
+  ingress:
+    - from:
+        - podSelector: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: digital-ecommerce-monitor
+  namespace: m-aamirmalick-dev
+  labels:
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app: digital-ecommerce
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
